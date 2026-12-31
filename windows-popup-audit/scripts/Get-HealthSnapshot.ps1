@@ -31,11 +31,14 @@ function Get-TargetSummary([int] $Number) {
         session = $process.SessionId
         handles = $process.HandleCount
         started_utc = $null
+        runtime_seconds = $null
         parent_state = 'unconfirmed'
         parent = $null
     }
     if (-not $process.CreationDate) { return $result }
     $result.started_utc = Format-SnapshotUtc $process.CreationDate
+    $elapsed = ([datetime]::UtcNow - $process.CreationDate.ToUniversalTime()).TotalSeconds
+    if ($elapsed -ge 0) { $result.runtime_seconds = [long][math]::Floor($elapsed) }
     if (-not $process.ParentProcessId) { return $result }
     $parent = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($process.ParentProcessId)" -Property $fields
     if (-not $parent) {

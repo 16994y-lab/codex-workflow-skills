@@ -58,11 +58,16 @@ def points(reader, header):
         yield boot, at, metrics
 
 
+def utc_label(at):
+    return at.isoformat().replace("+00:00", "Z")
+
+
 def segment(samples, threshold):
     observed = largest = timedelta()
     gaps = count = 0
     stats = {}
     for _, at, metrics in samples:
+        adjacent = False
         if not count:
             first = at
         else:
@@ -71,19 +76,31 @@ def segment(samples, threshold):
             if interval.total_seconds() > threshold:
                 gaps += 1
             else:
+                adjacent = True
                 observed += interval
-        previous = at
         count += 1
         for name, value in metrics.items():
-            s = stats.setdefault(name, {"first": value, "min": value, "max": value})
+            if name not in stats:
+                stats[name] = {"first": value, "min": value, "max": value,
+                               "peak_utc": utc_label(at), "largest_rise": None}
+            s = stats[name]
             s["min"] = min(s["min"], value)
-            s["max"] = max(s["max"], value)
+            if value > s["max"]:
+                s["max"] = value
+                s["peak_utc"] = utc_label(at)
+            if adjacent:
+                rise = round(value - s["last"], 6)
+                best = s["largest_rise"]
+                if rise > 0 and (best is None or rise > best["amount"]):
+                    s["largest_rise"] = {"amount": rise, "from_utc": utc_label(previous),
+                                         "to_utc": utc_label(at), "seconds": interval.total_seconds()}
             s["last"] = value
             s["delta"] = round(value - s["first"], 6)
+        previous = at
     return {
         "valid_samples": count,
-        "first_utc": first.isoformat().replace("+00:00", "Z"),
-        "last_utc": previous.isoformat().replace("+00:00", "Z"),
+        "first_utc": utc_label(first),
+        "last_utc": utc_label(previous),
         "span_seconds": (previous - first).total_seconds(),
         "observed_seconds": observed.total_seconds(),
         "largest_gap_seconds": largest.total_seconds(),

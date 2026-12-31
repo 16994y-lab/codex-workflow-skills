@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目接管与迁移核验"
+  short_description: "只读盘点交接资料，预检复制范围，核对副本清单和工作目录绑定"
+  default_prompt: "使用 $project-migration-audit 只读审计现有资料，先列出可以沿用、需要核对和应当排除的项目。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "实验报告整理与核查"
+  short_description: "按课程要求核对实验记录与结论，保留报告模板并逐页检查排版"
+  default_prompt: "请使用 $experiment-report-workflow 对照题目和报告模板核查现有草稿，列出证据不足的结论和具体修改建议。"

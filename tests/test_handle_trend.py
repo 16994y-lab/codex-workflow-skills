@@ -36,8 +36,22 @@ class HandleTrendTests(unittest.TestCase):
         self.assertEqual(part["gap_count"], 1)
         self.assertEqual(part["largest_gap_seconds"], 90.1)
         self.assertEqual(part["nonpaged_MiB"]["delta"], -0.2)
-        self.assertEqual(part["system_handles"],
-                         {"first": 100, "last": 92, "min": 80, "max": 140, "delta": -8})
+        self.assertEqual(part["system_handles"], {
+            "first": 100, "last": 92, "min": 80, "max": 140, "delta": -8,
+            "peak_utc": "2030-01-01T00:01:30Z",
+            "largest_rise": {"amount": 40, "from_utc": "2030-01-01T00:00:00Z",
+                             "to_utc": "2030-01-01T00:01:30Z", "seconds": 90},
+        })
+        self.assertEqual(part["nonpaged_MiB"]["largest_rise"]["amount"], 1.9)
+
+    def test_rise_excludes_gaps_and_preserves_first_peak(self):
+        part, = handle_trend.summarize(io.StringIO(
+            HEADER + FIRST + "2030-01-01T00:00:05Z,98\n"
+            "2030-01-01T00:03:00Z,200\n2030-01-01T00:03:10Z,200\n"
+        ))["segments"]
+        self.assertEqual(part["system_handles"]["peak_utc"], "2030-01-01T00:03:00Z")
+        self.assertIsNone(part["system_handles"]["largest_rise"])
+        self.assertEqual(part["system_handles"]["delta"], 100)
 
     def test_boot_boundaries_are_never_counted(self):
         report = handle_trend.summarize(io.StringIO(
@@ -52,6 +66,7 @@ class HandleTrendTests(unittest.TestCase):
         self.assertEqual(first["system_handles"]["delta"], 50)
         self.assertEqual(first["gap_count"], 0)
         self.assertEqual(second["system_handles"]["delta"], 0)
+        self.assertIsNone(second["system_handles"]["largest_rise"])
         self.assertEqual(second["largest_gap_seconds"], 0)
         self.assertEqual(second["observed_seconds"], 0)
 

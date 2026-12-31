@@ -1,10 +1,11 @@
-"""Read-only resource inventory; no ML imports, allocation, installation or network."""
+"""Read-only local resource inventory. No ML imports, training or installation."""
 import argparse
 import csv
 import ctypes
 import importlib.metadata
 import io
 import json
+import math
 import os
 import platform
 from pathlib import Path
@@ -13,11 +14,19 @@ import subprocess
 import sys
 
 
-def query_gpu(runner=subprocess.run, finder=shutil.which):
-    executable = finder("nvidia-smi")
-    if not executable:
-        return {"status": "unavailable", "reason": "nvidia-smi not found", "devices": None}
+def memory_mib(value):
     try:
+        number = float(value)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def query_gpu(runner=subprocess.run, finder=shutil.which):
+    try:
+        executable = finder("nvidia-smi")
+        if not executable:
+            return {"status": "unavailable", "reason": "nvidia-smi not found", "devices": None}
         result = runner(
             [executable, "--query-gpu=name,memory.total,memory.free,driver_version",
              "--format=csv,noheader,nounits"],
@@ -26,21 +35,16 @@ def query_gpu(runner=subprocess.run, finder=shutil.which):
         if result.returncode:
             return {"status": "error", "reason": "nvidia-smi failed", "devices": None}
         devices = []
-        for row in csv.reader(io.StringIO(result.stdout)):
+        for row in csv.reader(io.StringIO(result.stdout), strict=True, skipinitialspace=True):
             if not row:
                 continue
             if len(row) != 4:
                 raise ValueError("unexpected GPU fields")
             name, total, free, driver = (v.strip() for v in row)
-            def memory(value):
-                try:
-                    return float(value) if float(value) >= 0 else None
-                except ValueError:
-                    return None
-            devices.append({"name": name, "total_mib": memory(total),
-                            "free_mib": memory(free), "driver": driver})
+            devices.append({"name": name, "total_mib": memory_mib(total),
+                            "free_mib": memory_mib(free), "driver": driver})
         return {"status": "ok" if devices else "unknown", "devices": devices or None}
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+    except (OSError, ValueError, csv.Error, subprocess.TimeoutExpired) as exc:
         return {"status": "error", "reason": type(exc).__name__, "devices": None}
 
 
@@ -58,12 +62,15 @@ def memory_bytes():
                 raise OSError("memory query failed")
             return {"total": state.total, "available": state.available}
         size = os.sysconf("SC_PAGE_SIZE")
-        total = size * os.sysconf("SC_PHYS_PAGES")
+        pages = os.sysconf("SC_PHYS_PAGES")
+        if size <= 0 or pages <= 0:
+            raise ValueError("unknown physical memory")
         try:
-            available = size * os.sysconf("SC_AVPHYS_PAGES")
+            free_pages = os.sysconf("SC_AVPHYS_PAGES")
+            available = size * free_pages if free_pages >= 0 else None
         except (OSError, ValueError):
             available = None
-        return {"total": total, "available": available}
+        return {"total": size * pages, "available": available}
     except (OSError, ValueError, AttributeError):
         return {"total": None, "available": None}
 
@@ -99,7 +106,10 @@ def query_power():
         return {**unknown, "reason": "Power query unavailable"}
 
 
-def collect(disk_path, gpu_query=query_gpu, power_query=query_power):
+def collect(disk_path, gpu_query=query_gpu, power_query=query_power, *, include_paths=False):
+    name = os.fspath(disk_path).replace("\\", "/")
+    if not name or name.startswith("//") or "://" in os.path.splitdrive(name)[1]:
+        raise ValueError("local directory required")
     target = Path(disk_path).resolve(strict=True)
     if not target.is_dir():
         raise ValueError("disk-path must be an existing directory")
@@ -108,15 +118,17 @@ def collect(disk_path, gpu_query=query_gpu, power_query=query_power):
     for package in ("torch", "numpy", "Pillow", "tensorflow", "jax"):
         try:
             versions[package] = importlib.metadata.version(package)
-        except importlib.metadata.PackageNotFoundError:
+        except (importlib.metadata.PackageNotFoundError, OSError, ValueError, KeyError):
             versions[package] = None
     return {
         "schema_version": 1,
         "mode": "read-only-inventory-not-benchmark",
         "system": platform.system(), "machine": platform.machine(),
-        "python_version": platform.python_version(), "python_executable": sys.executable,
+        "python_version": platform.python_version(),
+        "python_executable": sys.executable if include_paths else None,
         "logical_cpu_count": os.cpu_count(), "memory_bytes": memory_bytes(),
-        "disk_bytes": {"path": str(target), "total": disk.total, "free": disk.free},
+        "disk_bytes": {"path": str(target) if include_paths else None,
+                       "total": disk.total, "free": disk.free},
         "installed_packages": versions, "nvidia_gpu": gpu_query(),
         "power": power_query(),
         "workload_fit": "unknown: requires authorized workload-specific benchmark",
@@ -127,16 +139,27 @@ def collect(disk_path, gpu_query=query_gpu, power_query=query_power):
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--disk-path", required=True, help="Existing project directory")
-    args = parser.parse_args()
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError("invalid arguments")
+
+
+def main(argv=None):
+    parser = Parser(prog="probe_resources.py", description=__doc__, allow_abbrev=False)
+    parser.add_argument("--disk-path", required=True, help="Existing local project directory")
+    parser.add_argument("--include-paths", action="store_true",
+                        help="Include absolute project and interpreter paths for local use")
     try:
-        report = collect(args.disk_path)
-    except (OSError, ValueError) as exc:
+        args = parser.parse_args(argv)
+    except ValueError:
+        print(json.dumps({"error": "invalid_arguments", "reason": "See --help"}))
+        return 2
+    try:
+        report = collect(args.disk_path, include_paths=args.include_paths)
+    except (OSError, ValueError, RuntimeError) as exc:
         print(json.dumps({"error": type(exc).__name__, "reason": "Invalid or unreadable disk-path"}))
         return 2
-    print(json.dumps(report, ensure_ascii=True, indent=2))
+    print(json.dumps(report, ensure_ascii=True, indent=2, allow_nan=False))
     return 0
 
 
