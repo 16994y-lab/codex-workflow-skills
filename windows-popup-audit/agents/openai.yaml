@@ -1,0 +1,4 @@
+interface:
+  display_name: "Windows 弹窗与自启动排查"
+  short_description: "定位弹窗和浏览器自动启动来源，复查设置是否恢复并核对句柄增长"
+  default_prompt: "请用 $windows-popup-audit 只读排查 Windows 弹窗、浏览器自动启动、运行时长和句柄趋势，给出证据与待确认项。"
